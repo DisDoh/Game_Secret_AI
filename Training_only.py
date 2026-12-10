@@ -8,12 +8,13 @@ import tarfile
 import lzma
 import shutil
 from os.path import normpath, realpath, join, dirname
+from codec_config import INPUT_BITS, ENCODED_BITS, MODEL_FILENAME
 
 
-model_name = 'model.pkl'
+model_name = MODEL_FILENAME
 BASE_DIR = dirname(realpath(__file__))
 TRAIN_LEARNING_RATE = 3e-3
-TRAIN_BATCH_SIZE = 128
+TRAIN_BATCH_SIZE = 16
 TRAIN_REQUIRED_100_EPOCHS = 2
 TRAIN_TEST_FILE = join(BASE_DIR, 'disd.jpeg')
 
@@ -29,10 +30,28 @@ def adam_optimizer(weights, biases, dw, db, prev_m_w, prev_v_w, prev_m_b, prev_v
     m_hat_b = m_b / (1 - beta1 ** t)
     v_hat_b = v_b / (1 - beta2 ** t)
 
-    weights -= learning_rate * m_hat_w / (np.sqrt(v_hat_w) + epsilon)
+    weight_update = learning_rate * m_hat_w / (np.sqrt(v_hat_w) + epsilon)
+    if np.max(np.abs(weights)) > 1:
+        # One new cross-bit connection influences 2048 outputs in aggregate.
+        # Scale its step by the layer width while the strong permutation
+        # connections keep the usual Adam step.
+        weight_update = np.where(
+            np.abs(weights) >= 1, weight_update,
+            weight_update / weights.shape[0],
+        )
+    weights -= weight_update
     biases -= learning_rate * m_hat_b / (np.sqrt(v_hat_b) + epsilon)
 
     return weights, biases, m_w, v_w, m_b, v_b
+
+
+def reversible_weights(size, rng, gain=8.0):
+    """Create a one-to-one bit permutation for a dense sigmoid layer."""
+    permutation = rng.permutation(size)
+    weights = np.zeros((size, size), dtype=np.float32)
+    weights[permutation, np.arange(size)] = gain
+    bias = np.full(size, -gain / 2, dtype=np.float32)
+    return weights, bias
 
 class ActivationLayer:
     def __init__(self, activation_function, activation_derivative):
@@ -177,14 +196,14 @@ def train_autoencoder(_epoch, train_losses, val_losses, num_samples_, x_train, x
     loss_increase_count = 0  # Counter for epochs where loss has increased
 
     # Define architecture and parameters
-    num_samples = 100000
-    num_features = 8
+    num_samples = 1024
+    num_features = x_train.shape[1]
     split_ratio = 0.5
     learning_rate = TRAIN_LEARNING_RATE
     num_epochs = 100000
 
     # Generate sample data
-    data = np.random.randint(0, 2, size=(num_samples, num_features))
+    data = np.random.randint(0, 2, size=(num_samples, num_features), dtype=np.uint8)
 
     # Split data into training and validation sets
     split_index = int(num_samples * split_ratio)
@@ -252,14 +271,14 @@ def train_autoencoder(_epoch, train_losses, val_losses, num_samples_, x_train, x
         with open(TRAIN_TEST_FILE, 'rb') as f:
             binary_data = f.read()
 
-        chunk_size = 8
+        chunk_size = num_features
         bit_array = binary_to_bit_array(binary_data)
         data_chunks = chunk_data(bit_array, chunk_size)
 
         encoder_output0 = sigmoid(np.dot(data_chunks, encoder_weights0) + encoder_bias0)
-        encoder_output0_bn, _, mean_enc_out0, var_enc_out0 = batchnorm(encoder_output0, gamma0_enc0, beta0_enc0)
+        encoder_output0_bn = encoder_output0
         encoder_output1 = sigmoid(np.dot(encoder_output0_bn, encoder_weights1) + encoder_bias1)
-        encoder_output1_bn, _, mean_enc_out1, var_enc_out1 = batchnorm(encoder_output1, gamma0_enc1, beta0_enc1)
+        encoder_output1_bn = encoder_output1
         encoded = np.round(sigmoid(np.dot(encoder_output1_bn, encoder_weights2) + encoder_bias2))
 
         decoder_output1 = sigmoid(np.dot(encoded, decoder_weights1) + decoder_bias1)
@@ -288,10 +307,11 @@ def train_autoencoder(_epoch, train_losses, val_losses, num_samples_, x_train, x
 
             # Forward pass
             encoder_output0 = sigmoid(np.dot(x_batch, encoder_weights0) + encoder_bias0)
-            encoder_output0_bn, _, mean_enc_out0, var_enc_out0 = batchnorm(encoder_output0, gamma0_enc0, beta0_enc0)
+            encoder_output0_bn = encoder_output0
             encoder_output1 = sigmoid(np.dot(encoder_output0_bn, encoder_weights1) + encoder_bias1)
-            encoder_output1_bn, _, mean_enc_out1, var_enc_out1 = batchnorm(encoder_output1, gamma0_enc1, beta0_enc1)
-            encoded = sigmoid(np.dot(encoder_output1_bn, encoder_weights2) + encoder_bias2)
+            encoder_output1_bn = encoder_output1
+            encoded_probability = sigmoid(np.dot(encoder_output1_bn, encoder_weights2) + encoder_bias2)
+            encoded = np.round(encoded_probability)
 
             decoder_output1 = sigmoid(np.dot(encoded, decoder_weights1) + decoder_bias1)
             #decoder_output1_bn, _, mean_dec_out1, var_dec_out1 = batchnorm(decoder_output1, gamma0_dec1, beta0_dec1)
@@ -312,7 +332,9 @@ def train_autoencoder(_epoch, train_losses, val_losses, num_samples_, x_train, x
             decoder_delta1 = decoder_error1 * sigmoid_derivative(decoder_output1)
 
             encoder_error2 = decoder_delta1.dot(decoder_weights1.T)
-            encoder_delta2 = encoder_error2 * sigmoid_derivative(encoded)
+            # Straight-through gradient: the decoder sees binary bits, while
+            # the encoder receives the sigmoid derivative before rounding.
+            encoder_delta2 = encoder_error2 * sigmoid_derivative(encoded_probability)
 
             encoder_error1 = encoder_delta2.dot(encoder_weights2.T)
             encoder_delta1 = encoder_error1 * sigmoid_derivative(encoder_output1)
@@ -386,9 +408,9 @@ def train_autoencoder(_epoch, train_losses, val_losses, num_samples_, x_train, x
             # learning_rate /= (epoch + 1)
 
         encoder_output0 = sigmoid(np.dot(x_train, encoder_weights0) + encoder_bias0)
-        encoder_output0_bn, _, mean_enc_out0, var_enc_out0 = batchnorm(encoder_output0, gamma0_enc0, beta0_enc0)
+        encoder_output0_bn = encoder_output0
         encoder_output1 = sigmoid(np.dot(encoder_output0_bn, encoder_weights1) + encoder_bias1)
-        encoder_output1_bn, _, mean_enc_out1, var_enc_out1 = batchnorm(encoder_output1, gamma0_enc1, beta0_enc1)
+        encoder_output1_bn = encoder_output1
         encoded = np.round(sigmoid(np.dot(encoder_output1_bn, encoder_weights2) + encoder_bias2))
 
         decoder_output1 = sigmoid(np.dot(encoded, decoder_weights1) + decoder_bias1)
@@ -404,9 +426,9 @@ def train_autoencoder(_epoch, train_losses, val_losses, num_samples_, x_train, x
             x_batch_val = x_val[i:i + batch_size]
             # Forward pass
             encoder_output0 = sigmoid(np.dot(x_batch_val, encoder_weights0) + encoder_bias0)
-            encoder_output0_bn, _, mean_enc_out0, var_enc_out0 = batchnorm(encoder_output0, gamma0_enc0, beta0_enc0)
+            encoder_output0_bn = encoder_output0
             encoder_output1 = sigmoid(np.dot(encoder_output0_bn, encoder_weights1) + encoder_bias1)
-            encoder_output1_bn, _, mean_enc_out1, var_enc_out1 = batchnorm(encoder_output1, gamma0_enc1, beta0_enc1)
+            encoder_output1_bn = encoder_output1
             encoded = np.round(sigmoid(np.dot(encoder_output1_bn, encoder_weights2) + encoder_bias2))
 
             decoder_output1 = sigmoid(np.dot(encoded, decoder_weights1) + decoder_bias1)
@@ -468,7 +490,7 @@ def train_autoencoder(_epoch, train_losses, val_losses, num_samples_, x_train, x
             
             if accuracy >= 0.99:               
                 # Generate sample data
-                data = np.random.randint(0, 2, size=(num_samples, num_features))
+                data = np.random.randint(0, 2, size=(num_samples, num_features), dtype=np.uint8)
 
                 # Split data into training and validation sets
                 split_index = int(num_samples * split_ratio)
@@ -497,53 +519,41 @@ def train_autoencoder(_epoch, train_losses, val_losses, num_samples_, x_train, x
         if epoch_callback is not None:
             epoch_callback(epoch, list(train_losses), list(val_losses), accuracy)
 
-        # Print progress
-        # Print accuracy along with loss
-        if epoch % 10 == 0 or is_equal or stop_requested:
-            print(f"Epoch {epoch}: Training Loss: {train_loss}, Validation Loss: {val_loss}, Accuracy: {accuracy * 100:.6f}%")
-            # num_samples = num_samples_
-            # num_features = 8
-            # split_ratio = 0.5
-            # learning_rate = 1e-4
-            # num_epochs = 100000
-            #
-            # # Generate sample data
-            # data = np.random.randint(0, 2, size=(num_samples, num_features))
-            #
-            # # Split data into training and validation sets
-            # split_index = int(num_samples * split_ratio)
-            # x_train = data[:split_index]
-            # x_val = data[split_index:]
-
-            if is_equal or stop_requested:
-                break
+        if is_equal or stop_requested:
+            break
 
 
 
 
 def main(stop_event=None, epoch_callback=None):
     # Define architecture and parameters
-    num_samples = 100000
-    num_features = 8
+    num_samples = 1024
+    num_features = INPUT_BITS
+    if os.path.exists(model_name):
+        existing_model, _, _ = load_model(model_name)
+        if (existing_model['encoder_weights0'].shape[0] != num_features
+                or existing_model['encoder_weights2'].shape[1] != ENCODED_BITS
+                or existing_model['decoder_weights3'].shape[1] != num_features):
+            raise ValueError(f'Ce modèle utilise une entrée de {existing_model["encoder_weights0"].shape[0]} bits. Créez un nouveau modèle de {INPUT_BITS} bits.')
     split_ratio = 0.5
     learning_rate = TRAIN_LEARNING_RATE
     num_epochs = 1000
 
     # Generate sample data
-    data = np.random.randint(0, 2, size=(num_samples, num_features))
+    data = np.random.randint(0, 2, size=(num_samples, num_features), dtype=np.uint8)
 
     # Split data into training and validation sets
     split_index = int(num_samples * split_ratio)
     x_train = data[:split_index]
     x_val = data[split_index:]
 
-    chunk_size = 8
+    chunk_size = num_features
     input_size = num_features
-    encoder_hidden_size0 = 8*8
-    encoder_hidden_size1 = 8*8
-    encoder_hidden_size2 = 8*8
-    decoder_hidden_size1 = 8*8
-    decoder_hidden_size2 = 8*8
+    encoder_hidden_size0 = INPUT_BITS
+    encoder_hidden_size1 = INPUT_BITS
+    encoder_hidden_size2 = ENCODED_BITS
+    decoder_hidden_size1 = INPUT_BITS
+    decoder_hidden_size2 = INPUT_BITS
     output_size = input_size
 
     # Initialize weights and biases
@@ -596,18 +606,16 @@ def main(stop_event=None, epoch_callback=None):
         val_losses = model['val_losses']
 
     else:
-        encoder_weights0 = np.random.randn(input_size, encoder_hidden_size0) * np.sqrt(2.0 / (input_size + encoder_hidden_size0))
-        encoder_bias0 = np.zeros(encoder_hidden_size0)
-        encoder_weights1 = np.random.randn(encoder_hidden_size0, encoder_hidden_size1) * np.sqrt(2.0 / (encoder_hidden_size0 + encoder_hidden_size1))
-        encoder_bias1 = np.zeros(encoder_hidden_size1)
-        encoder_weights2 = np.random.randn(encoder_hidden_size1, encoder_hidden_size2) * np.sqrt(2.0 / (encoder_hidden_size1 + encoder_hidden_size2))
-        encoder_bias2 = np.zeros(encoder_hidden_size2)
-        decoder_weights1 = np.random.randn(encoder_hidden_size2, decoder_hidden_size1) * np.sqrt(2.0 / (encoder_hidden_size2 + decoder_hidden_size1))
-        decoder_bias1 = np.zeros(decoder_hidden_size1)
-        decoder_weights2 = np.random.randn(decoder_hidden_size1, decoder_hidden_size2) * np.sqrt(2.0 / (decoder_hidden_size1 + decoder_hidden_size2))
-        decoder_bias2 = np.zeros(decoder_hidden_size2)
-        decoder_weights3 = np.random.randn(decoder_hidden_size2, output_size) * np.sqrt(2.0 / (decoder_hidden_size2 + output_size))
-        decoder_bias3 = np.zeros(output_size)
+        rng = np.random.default_rng()
+        encoder_weights0, encoder_bias0 = reversible_weights(input_size, rng)
+        encoder_weights1, encoder_bias1 = reversible_weights(input_size, rng)
+        encoder_weights2, encoder_bias2 = reversible_weights(input_size, rng)
+        decoder_weights1 = encoder_weights2.T.copy()
+        decoder_weights2 = encoder_weights1.T.copy()
+        decoder_weights3 = encoder_weights0.T.copy()
+        decoder_bias1 = np.full(decoder_hidden_size1, -4, dtype=np.float32)
+        decoder_bias2 = np.full(decoder_hidden_size2, -4, dtype=np.float32)
+        decoder_bias3 = np.full(output_size, -4, dtype=np.float32)
         # Initialize moment estimates for Adam optimizer
         m_encoder_weights0 = np.zeros_like(encoder_weights0)
         v_encoder_weights0 = np.zeros_like(encoder_weights0)

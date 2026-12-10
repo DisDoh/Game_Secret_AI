@@ -1,0 +1,12 @@
+"""Shared settings for the autoencoder and AIZ file format."""
+
+INPUT_BITS = 2048
+ENCODED_BITS = 2048
+ENCODED_BYTES = ENCODED_BITS // 8
+MODEL_FILENAME = 'model.pkl'
+AIZ_MAGIC = b'CH\0'
+AIZ_LENGTH_BYTES = 8
+SALT_MAGIC = b'CH'
+SALT_SIZE = 16
+SALT_HEADER_BYTES = len(SALT_MAGIC) + SALT_SIZE
+MASK_COUNTER_BYTES = 8

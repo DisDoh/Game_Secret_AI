@@ -18,11 +18,12 @@ from matplotlib.figure import Figure
 import Decode_only
 import Encode_only
 import Training_only
+from codec_config import MODEL_FILENAME
 
 
 APP_DIR = Path(__file__).resolve().parent
 DECODED_DIR = APP_DIR / "decoded"
-MODEL_PATTERN = "*.pkl"
+MODEL_PATTERN = f"*{Path(MODEL_FILENAME).suffix}"
 
 
 class LogWriter(io.StringIO):
@@ -126,13 +127,12 @@ class SecreatAIGUI(tk.Tk):
         self.canvas.get_tk_widget().grid(row=0, column=0, sticky="nsew")
 
     def refresh_models(self):
-        models = sorted(path.name for path in APP_DIR.glob(MODEL_PATTERN))
+        existing_models = {path.name for path in APP_DIR.glob(MODEL_PATTERN)}
+        models = sorted(existing_models | {MODEL_FILENAME})
         self.model_combo.configure(values=models)
-        if models and self.model_file.get() not in models:
-            self.model_file.set("model.pkl" if "model.pkl" in models else models[0])
-        elif not models:
-            self.model_file.set("")
-        self.write_log(f"Found {len(models)} model file(s).\n")
+        if self.model_file.get() not in models:
+            self.model_file.set(MODEL_FILENAME)
+        self.write_log(f"Found {len(existing_models)} model file(s).\n")
         self.update_graph()
 
     def create_new_model(self):
@@ -177,7 +177,7 @@ class SecreatAIGUI(tk.Tk):
         self._run_with_file("decode")
 
     def train_model(self):
-        model_name = self.model_file.get() or "model.pkl"
+        model_name = self.model_file.get() or MODEL_FILENAME
         if not self.model_file.get():
             self.model_file.set(model_name)
 
@@ -273,7 +273,7 @@ class SecreatAIGUI(tk.Tk):
                     task()
             except Exception as exc:
                 self.write_log_threadsafe(f"\nERROR: {exc}\n")
-                self.after(0, lambda: messagebox.showerror(f"{label} failed", str(exc)))
+                self.after(0, lambda error=str(exc): messagebox.showerror(f"{label} failed", error))
             finally:
                 os.chdir(old_cwd)
                 self.write_log_threadsafe(f"--- {label} finished ---\n")

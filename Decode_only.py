@@ -8,10 +8,11 @@ import lzma
 import hashlib
 import getpass
 from os.path import normpath, realpath, join, dirname
+from codec_config import (INPUT_BITS, ENCODED_BITS, ENCODED_BYTES, MODEL_FILENAME,
+                          AIZ_MAGIC, AIZ_LENGTH_BYTES, SALT_MAGIC, SALT_SIZE,
+                          MASK_COUNTER_BYTES)
 
 
-SALT_MAGIC = b'AIZSALT1'
-SALT_SIZE = 16
 
 
 def _password_bytes(password):
@@ -34,7 +35,7 @@ def _salt_stream(salt, length, password=None):
     stream = bytearray()
     counter = 0
     while len(stream) < length:
-        stream.extend(hashlib.sha256(seed + counter.to_bytes(8, 'big')).digest())
+        stream.extend(hashlib.sha256(seed + counter.to_bytes(MASK_COUNTER_BYTES, 'big')).digest())
         counter += 1
     return bytes(stream[:length])
 
@@ -225,32 +226,24 @@ def chunk_data(bit_sequence, chunk_size):
 def main(model_name, selected_file, output_dir=None, mask_password=None, password=None):
     mask_password = _resolve_mask_password(mask_password, password)
     # Define architecture and parameters
-    num_samples = 100000
-    num_features = 8
-    split_ratio = 0.5
-    learning_rate = 1e-4
-    num_epochs = 1000
+    num_features = INPUT_BITS
 
-    # Generate sample data
-    data = np.random.randint(0, 2, size=(num_samples, num_features))
-
-    # Split data into training and validation sets
-    split_index = int(num_samples * split_ratio)
-    x_train = data[:split_index]
-    x_val = data[split_index:]
-
-    chunk_size = 8
+    chunk_size = num_features
     input_size = num_features
-    encoder_hidden_size0 = 8*8
-    encoder_hidden_size1 = 8*8
-    encoder_hidden_size2 = 8*8
-    decoder_hidden_size1 = 8*8
-    decoder_hidden_size2 = 8*8
+    encoder_hidden_size0 = INPUT_BITS
+    encoder_hidden_size1 = INPUT_BITS
+    encoder_hidden_size2 = ENCODED_BITS
+    decoder_hidden_size1 = INPUT_BITS
+    decoder_hidden_size2 = INPUT_BITS
     output_size = input_size
 
     # Initialize weights and biases
     if os.path.exists(model_name):
         model, x_train, x_val = load_model(model_name)
+        if (model['encoder_weights0'].shape[0] != num_features
+                or model['encoder_weights2'].shape[1] != ENCODED_BITS
+                or model['decoder_weights3'].shape[1] != num_features):
+            raise ValueError(f'Ce modèle utilise une entrée de {model["encoder_weights0"].shape[0]} bits. Créez un nouveau modèle de {INPUT_BITS} bits.')
 
         encoder_weights0 = model['encoder_weights0']
         encoder_bias0 = model['encoder_bias0']
@@ -322,9 +315,17 @@ def main(model_name, selected_file, output_dir=None, mask_password=None, passwor
         encoded_file_bytes = file.read()
 
     encoded_data_bytes, legacy_outer_mask = _unmask_and_decompress(encoded_file_bytes, mask_password)
+    header_length = len(AIZ_MAGIC) + AIZ_LENGTH_BYTES
+    if not encoded_data_bytes.startswith(AIZ_MAGIC) or len(encoded_data_bytes) < header_length:
+        raise ValueError(f'Format AIZ {ENCODED_BITS} bits invalide.')
+    original_byte_length = int.from_bytes(encoded_data_bytes[len(AIZ_MAGIC):header_length], 'big')
+    encoded_data_bytes = encoded_data_bytes[header_length:]
+    expected_chunks = (original_byte_length * 8 + chunk_size - 1) // chunk_size
+    if len(encoded_data_bytes) != expected_chunks * ENCODED_BYTES:
+        raise ValueError(f'Longueur du fichier AIZ {ENCODED_BITS} bits invalide.')
 
     bit_array_compressed_data = binary_to_bit_array(encoded_data_bytes)
-    encoding_dim = 64
+    encoding_dim = ENCODED_BITS
     num_chunks = len(bit_array_compressed_data) // encoding_dim
     compressed_data = bit_array_compressed_data[:num_chunks * encoding_dim].reshape(
         (num_chunks, encoding_dim))
@@ -334,7 +335,7 @@ def main(model_name, selected_file, output_dir=None, mask_password=None, passwor
     reconstructed_chunk = np.round(sigmoid(np.dot(decoder_output2, decoder_weights3) + decoder_bias3))
 
     reconstructed_data = np.round(reconstructed_chunk, 0)
-    byte_array = bits_to_bytes(reconstructed_data)
+    byte_array = bits_to_bytes(reconstructed_data)[:original_byte_length]
 
     output_name = os.path.basename(selected)
     if output_name.endswith('.aiz'):
@@ -353,4 +354,4 @@ def main(model_name, selected_file, output_dir=None, mask_password=None, passwor
     return output_path
 
 if __name__ == "__main__":
-    main('model.pkl','Flyer_BlueTooth_Poker_8.pdf.aiz')
+    main(MODEL_FILENAME,'Flyer_BlueTooth_Poker_8.pdf.aiz')

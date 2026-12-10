@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # pattern_aiz_compare.py
-# Analyse deux fichiers .aiz par blocs de 64 bits / 8 octets.
+# Analyse deux fichiers .aiz par blocs de la taille définie dans codec_config.
 # Usage:
 #   python3 pattern_aiz_compare.py disd.jpeg.aiz Flyer_BlueTooth_Poker_8.pdf.aiz
 #
@@ -11,13 +11,14 @@ from pathlib import Path
 import math
 import sys
 import hashlib
+from codec_config import ENCODED_BITS, ENCODED_BYTES
 
 DEFAULT_FILES = [
     "disd.jpeg.aiz",
     "Flyer_BlueTooth_Poker_8.pdf.aiz",
 ]
 
-BLOCK_SIZE = 8  # 64 bits = 8 bytes, d'après Decode_only.py encoding_dim = 64
+BLOCK_SIZE = ENCODED_BYTES
 
 
 def entropy(counter, total):
@@ -57,7 +58,7 @@ def analyze_file(path: Path):
         "path": path,
         "size_bytes": len(data),
         "sha256": hashlib.sha256(data).hexdigest(),
-        "num_blocks_64bit": total,
+        "num_blocks": total,
         "trailing_bytes_ignored": len(data) % BLOCK_SIZE,
         "unique_blocks": unique,
         "unique_ratio": unique / total if total else 0,
@@ -98,7 +99,7 @@ def compare(a, b):
         "common_unique_ratio_vs_a": len(common_blocks) / a["unique_blocks"] if a["unique_blocks"] else 0,
         "common_unique_ratio_vs_b": len(common_blocks) / b["unique_blocks"] if b["unique_blocks"] else 0,
         "common_occurrences_min": common_occurrences_min,
-        "common_occurrence_ratio_vs_shorter": common_occurrences_min / min(a["num_blocks_64bit"], b["num_blocks_64bit"]) if min(a["num_blocks_64bit"], b["num_blocks_64bit"]) else 0,
+        "common_occurrence_ratio_vs_shorter": common_occurrences_min / min(a["num_blocks"], b["num_blocks"]) if min(a["num_blocks"], b["num_blocks"]) else 0,
         "aligned_equal_blocks": aligned_equal,
         "aligned_equal_ratio": aligned_equal / n_aligned if n_aligned else 0,
         "hamming_bits_prefix": ham,
@@ -112,7 +113,7 @@ def print_file_report(r):
     print("=" * 80)
     print(f"Size:                  {r['size_bytes']:,} bytes")
     print(f"SHA-256:               {r['sha256']}")
-    print(f"64-bit blocks:          {r['num_blocks_64bit']:,}")
+    print(f"{ENCODED_BITS}-bit blocks:          {r['num_blocks']:,}")
     print(f"Trailing bytes ignored: {r['trailing_bytes_ignored']}")
     print(f"Unique blocks:          {r['unique_blocks']:,}")
     print(f"Unique ratio:           {r['unique_ratio']:.6%}")
@@ -125,7 +126,7 @@ def print_file_report(r):
     print(f"Byte entropy:           {r['byte_entropy_bits_per_byte']:.4f} / 8 bits")
     print(f"Block entropy:          {r['block_entropy_bits']:.4f} bits")
 
-    print("\nTop 10 repeated 64-bit blocks:")
+    print(f"\nTop 10 repeated {ENCODED_BITS}-bit blocks:")
     for block, count in r["top10"]:
         print(f"  {block.hex()}  x{count}")
 
@@ -156,12 +157,12 @@ def main():
     print("\n" + "=" * 80)
     print("COMPARISON")
     print("=" * 80)
-    print(f"Common unique 64-bit blocks:               {comp['common_unique_blocks']:,}")
+    print(f"Common unique {ENCODED_BITS}-bit blocks:               {comp['common_unique_blocks']:,}")
     print(f"Common unique ratio vs file 1:             {comp['common_unique_ratio_vs_a']:.6%}")
     print(f"Common unique ratio vs file 2:             {comp['common_unique_ratio_vs_b']:.6%}")
     print(f"Common occurrences min-count:              {comp['common_occurrences_min']:,}")
     print(f"Common occurrence ratio vs shorter file:   {comp['common_occurrence_ratio_vs_shorter']:.6%}")
-    print(f"Aligned equal 64-bit blocks:               {comp['aligned_equal_blocks']:,}")
+    print(f"Aligned equal {ENCODED_BITS}-bit blocks:               {comp['aligned_equal_blocks']:,}")
     print(f"Aligned equal ratio:                       {comp['aligned_equal_ratio']:.6%}")
     print(f"Hamming distance on common byte prefix:    {comp['hamming_bits_prefix']:,} bits")
     print(f"Hamming ratio on common byte prefix:       {comp['hamming_ratio_prefix']:.6%}")
@@ -173,11 +174,11 @@ def main():
         print("- Peu de répétitions internes visibles, mais vérifie aussi les blocs communs.")
 
     if comp["common_unique_blocks"] > 0:
-        print("- Il existe des blocs 64-bit identiques entre les deux fichiers.")
+        print(f"- Il existe des blocs {ENCODED_BITS}-bit identiques entre les deux fichiers.")
         print("  Si le même modèle encode toujours le même octet compressé vers le même bloc,")
         print("  cela confirme un risque de dictionnaire/fréquence.")
     else:
-        print("- Aucun bloc 64-bit identique entre les deux fichiers dans cet échantillon.")
+        print(f"- Aucun bloc {ENCODED_BITS}-bit identique entre les deux fichiers dans cet échantillon.")
 
     if comp["hamming_ratio_prefix"] < 0.45 or comp["hamming_ratio_prefix"] > 0.55:
         print("- La distance de Hamming s'éloigne de 50%, signe possible de structure non aléatoire.")

@@ -8,11 +8,11 @@ import lzma
 import hashlib
 import getpass
 from os.path import normpath, realpath, join, dirname
+from codec_config import (INPUT_BITS, ENCODED_BITS, MODEL_FILENAME, AIZ_MAGIC,
+                          AIZ_LENGTH_BYTES, SALT_MAGIC, SALT_SIZE, MASK_COUNTER_BYTES)
 
 
-model_name = 'model.pkl'
-SALT_MAGIC = b'AIZSALT1'
-SALT_SIZE = 16
+model_name = MODEL_FILENAME
 
 
 def _password_bytes(password):
@@ -35,7 +35,7 @@ def _salt_stream(salt, length, password=None):
     stream = bytearray()
     counter = 0
     while len(stream) < length:
-        stream.extend(hashlib.sha256(seed + counter.to_bytes(8, 'big')).digest())
+        stream.extend(hashlib.sha256(seed + counter.to_bytes(MASK_COUNTER_BYTES, 'big')).digest())
         counter += 1
     return bytes(stream[:length])
 
@@ -202,32 +202,24 @@ def main(selected_model_name=None, selected_file=None, output_dir=None, mask_pas
         selected_file = "Flyer_BlueTooth_Poker_8.pdf"
 
     # Define architecture and parameters
-    num_samples = 100000
-    num_features = 8
-    split_ratio = 0.5
-    learning_rate = 1e-4
-    num_epochs = 1000
+    num_features = INPUT_BITS
 
-    # Generate sample data
-    data = np.random.randint(0, 2, size=(num_samples, num_features))
-
-    # Split data into training and validation sets
-    split_index = int(num_samples * split_ratio)
-    x_train = data[:split_index]
-    x_val = data[split_index:]
-
-    chunk_size = 8
+    chunk_size = num_features
     input_size = num_features
-    encoder_hidden_size0 = 8*8
-    encoder_hidden_size1 = 8*8
-    encoder_hidden_size2 = 8*8
-    decoder_hidden_size1 = 8*8
-    decoder_hidden_size2 = 8*8
+    encoder_hidden_size0 = INPUT_BITS
+    encoder_hidden_size1 = INPUT_BITS
+    encoder_hidden_size2 = ENCODED_BITS
+    decoder_hidden_size1 = INPUT_BITS
+    decoder_hidden_size2 = INPUT_BITS
     output_size = input_size
 
     # Initialize weights and biases
     if os.path.exists(model_name):
         model, x_train, x_val = load_model(model_name)
+        if (model['encoder_weights0'].shape[0] != num_features
+                or model['encoder_weights2'].shape[1] != ENCODED_BITS
+                or model['decoder_weights3'].shape[1] != num_features):
+            raise ValueError(f'Ce modèle utilise une entrée de {model["encoder_weights0"].shape[0]} bits. Créez un nouveau modèle de {INPUT_BITS} bits.')
 
         encoder_weights0 = model['encoder_weights0']
         encoder_bias0 = model['encoder_bias0']
@@ -300,11 +292,9 @@ def main(selected_model_name=None, selected_file=None, output_dir=None, mask_pas
 
     # Forward pass
     encoder_output0 = sigmoid(np.dot(data_chunks, encoder_weights0) + encoder_bias0)
-    encoder_output0_bn, _, mean_enc_out0, var_enc_out0 = batchnorm(encoder_output0, gamma0_enc0,
-                                                                   beta0_enc0)
+    encoder_output0_bn = encoder_output0
     encoder_output1 = sigmoid(np.dot(encoder_output0_bn, encoder_weights1) + encoder_bias1)
-    encoder_output1_bn, _, mean_enc_out1, var_enc_out1 = batchnorm(encoder_output1, gamma0_enc1,
-                                                                   beta0_enc1)
+    encoder_output1_bn = encoder_output1
     encoded = np.round(sigmoid(np.dot(encoder_output1_bn, encoder_weights2) + encoder_bias2))
 
     decoder_output1 = sigmoid(np.dot(encoded, decoder_weights1) + decoder_bias1)
@@ -324,7 +314,9 @@ def main(selected_model_name=None, selected_file=None, output_dir=None, mask_pas
     accuracy_passed = np.isclose(accuracy, 1.0)
     accuracy = '{:.2f} %'.format(accuracy * 100)
     encoded_bytes = bits_to_bytes(encoded)
-    compressed_encoded_bytes = lzma.compress(encoded_bytes)
+    compressed_encoded_bytes = lzma.compress(
+        AIZ_MAGIC + len(masked_binary_data).to_bytes(AIZ_LENGTH_BYTES, 'big') + encoded_bytes
+    )
 
     if accuracy_passed:
         if output_dir is None:

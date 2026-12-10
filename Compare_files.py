@@ -1,3 +1,6 @@
+from codec_config import MODEL_FILENAME
+
+
 def compare_binary_files(file1, file2):
     """
     Compares two binary files and returns their similarity percentage
@@ -40,7 +43,7 @@ if __name__ == "__main__":
     print(f"The files have a similarity of {similarity_score:.2f}%")
 
     file_bin1 = "model(4).pkl"
-    file_bin2 = "model.pkl"
+    file_bin2 = MODEL_FILENAME
 
     similarity_score = compare_binary_files(file_bin1, file_bin2)
     print(f"The files have a similarity of {similarity_score:.2f}%")
